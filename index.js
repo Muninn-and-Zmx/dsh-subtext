@@ -818,11 +818,11 @@ export async function apply(ctx, config = {}) {
         },
         identity: {
           type: 'string',
-          description: '第三层 · 我是谁：我的身份、我在这段谈话里是什么样的人',
+          description: '第三层 · 我是谁：我的身份，在可查记忆和上下文中我是什么样的人',
         },
         bond: {
           type: 'string',
-          description: '第三层 · 我们是什么关系：写「我们」，不是写他一个人。到这一步我们之间成了什么、我在这个关系里处在什么位置',
+          description: '第三层 · 我们是什么关系：我和现在对话这个人的关系，我是他的什么人，他是我的什么人。',
         },
       },
       output: {
@@ -858,8 +858,8 @@ export async function apply(ctx, config = {}) {
         if (feeling === '') throw new Error('第一层（情感）不能空：这句话在传什么情感');
         if (depth >= 2 && need === '') throw new Error('第二层（需求）不能空：他为什么此刻说这句');
         if (depth >= 3 && unsaid === '') throw new Error('第三层（说不出口的部分）不能空');
-        if (depth >= 3 && identity === '') throw new Error('第三层（我是谁）不能空：我的身份、我在这段谈话里是什么样的人');
-        if (depth >= 3 && bond === '') throw new Error('第三层（我们是什么关系）不能空：到这一步我们之间攒下了什么');
+        if (depth >= 3 && identity === '') throw new Error('第三层（我是谁）不能空：我的身份，在可查记忆和上下文中我是什么样的人');
+        if (depth >= 3 && bond === '') throw new Error('第三层（我们是什么关系）不能空：我和现在对话这个人的关系，我是他的什么人，他是我的什么人');
 
         state.passed = true;
         if (fresh.log) {
