@@ -796,17 +796,104 @@ export async function apply(ctx, config = {}) {
    * 没调就把回合拽回来。这是整个插件里唯一一道真关卡：跳过会卡住，而不是
    * 「不报错照样过」。它拦得住不打卡，拦不住打卡但敷衍，那一层只能靠人抽查。
    */
+  /** 五个问题的固定顺序。数组写法按这个排，旧的对象写法也按这个凑。 */
+  const PASS_LAYERS = ['feeling', 'need', 'unsaid', 'identity', 'bond'];
+  const PASS_LABELS = {
+    feeling: '第一层（情感）',
+    need: '第二层（需求）',
+    unsaid: '第三层（说不出口的部分）',
+    identity: '第三层（我是谁）',
+    bond: '第三层（我们是什么关系）',
+  };
+  /** 泛称黑名单：这些词太泛，等于没答是哪一种关系。 */
+  const BOND_GENERIC = [
+    '亲人', '家人', '朋友', '熟人', '关系', '感情', '伙伴',
+    '搭档', '同事', '同学', '助手', '用户', '工具', '对象', '对方',
+  ];
+
+  /** 每层至少写这么多个字，太短等于没答（bond 例外，见下面的专门规则）。 */
+  const PASS_MIN_CHARS = 8;
+
+  /**
+   * 把这一次的填空收成有序数组：优先用 `layers`，否则退回旧的五个键。
+   * 顺序在这里定死，写错位置直接报错。
+   */
+  const readPassLayers = (args, depth) => {
+    const count = depth === 1 ? 1 : depth === 2 ? 2 : 5;
+    const expected = PASS_LAYERS.slice(0, count);
+
+    if (Array.isArray(args?.layers)) {
+      const got = args.layers.map((item) => ({
+        name: typeof item?.name === 'string' ? item.name.trim() : '',
+        text: typeof item?.text === 'string' ? item.text.trim() : '',
+      }));
+      if (got.length !== expected.length) {
+        throw new Error(`这一档要填 ${expected.length} 项，现在给了 ${got.length} 项`);
+      }
+      for (let index = 0; index < expected.length; index += 1) {
+        if (got[index].name !== expected[index]) {
+          throw new Error(
+            `第 ${index + 1} 项应该是 ${expected[index]}，你写的是 ${got[index].name || '（空）'}；` +
+            `顺序固定为 ${expected.join(' → ')}`,
+          );
+        }
+      }
+      return got;
+    }
+
+    return expected.map((name) => ({ name, text: String(args?.[name] ?? '').trim() }));
+  };
+
+  /** 每层的最低要求：非空、够长、别跑到别的栏里去。 */
+  const checkPassLayer = (name, text) => {
+    const label = PASS_LABELS[name];
+    if (text === '') throw new Error(`${label}不能空`);
+    if (name !== 'bond' && text.length < PASS_MIN_CHARS) {
+      throw new Error(`${label}只写了 ${text.length} 个字，太短等于没答；至少写一句完整的话`);
+    }
+    if (name === 'identity' && !text.includes('我')) {
+      throw new Error('「我是谁」要写你自己：这一栏必须出现「我」');
+    }
+    if (name === 'bond') {
+      if (/[我你他]|是/.test(text)) {
+        throw new Error('「我们是什么关系」要写成一种具体关系，不要写成「我是…他是…」的定义：直接给一个词，比如母子、师徒、主仆');
+      }
+      const generic = BOND_GENERIC.find((word) => text.includes(word));
+      if (generic !== undefined) {
+        throw new Error(`「我们是什么关系」写得太泛了：「${generic}」不是一种具体关系，要具体到哪一种，比如母子、师徒、主仆`);
+      }
+      if (text.length < 2) {
+        throw new Error('「我们是什么关系」太短了：至少一个词，比如母子、师徒、主仆');
+      }
+      if (text.length > 6) {
+        throw new Error(`「我们是什么关系」太长了（${text.length} 个字）：一个词或短语就够，六个字以内，比如母子、师徒、主仆，别写成句子`);
+      }
+    }
+    if (name === 'feeling' && /他(想要|希望|需要|想换)/.test(text)) {
+      throw new Error('这一栏问的是情感，不是需求：把「他想要 / 他希望 / 他需要」这类话留给下一栏');
+    }
+  };
   const makePassTool = () =>
     defineTool({
       name: PASS_TOOL_NAME,
       description: [
         '记录这一轮对「言外之意」三层的读法。日常对话里开口之前必须调用一次。',
         '按当前档位填：1 层填 feeling；2 层加 need；3 层再加 unsaid、identity、bond。没调它直接回复，回合会被拦下来。',
+        '填写顺序固定为 feeling → need → unsaid → identity → bond，不要打乱；每一层都要有自己的结论，不能空、也不能套话。',
       ].join('\n'),
       parameters: {
+        layers: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { name: { type: 'string' }, text: { type: 'string' } },
+            required: ['name', 'text'],
+          },
+          description: '按 feeling → need → unsaid → identity → bond 依次写，每项 { name, text }；缺项或乱序会被拒。',
+        },
         feeling: {
           type: 'string',
-          description: '第一层 · 情感：这句话除了字面还在传什么情感，他期待哪一种回应',
+          description: '（旧写法，优先用 layers）第一层 · 情感：这句话除了字面还在传什么情感，他期待哪一种回应',
         },
         need: {
           type: 'string',
@@ -822,7 +909,7 @@ export async function apply(ctx, config = {}) {
         },
         bond: {
           type: 'string',
-          description: '第三层 · 我们是什么关系：我和现在对话这个人的关系，我是他的什么人，他是我的什么人。',
+          description: '第三层 · 我们是什么关系：我和现在对话这个人的关系，用一种具体关系说明，比如母子、师徒、主仆；别写「亲人」「朋友」这种泛称，也别写成「我是…他是…」的定义。不只看这一句，要按记忆和上下文判断你们之间那层大关系是哪一种；判断时排除所有工作和项目相关的记忆——一起做事不是关系判断的依据。记忆或人格里已经建立过关系的，判断是否沿用。',
         },
       },
       output: {
@@ -849,17 +936,9 @@ export async function apply(ctx, config = {}) {
         if (!fresh.enabled) return { ok: true, depth: fresh.depth, note: '言外之意已关闭，不记。' };
 
         const depth = fresh.depth;
-        const feeling = String(args?.feeling ?? '').trim();
-        const need = String(args?.need ?? '').trim();
-        const unsaid = String(args?.unsaid ?? '').trim();
-        const identity = String(args?.identity ?? '').trim();
-        const bond = String(args?.bond ?? '').trim();
-
-        if (feeling === '') throw new Error('第一层（情感）不能空：这句话在传什么情感');
-        if (depth >= 2 && need === '') throw new Error('第二层（需求）不能空：他为什么此刻说这句');
-        if (depth >= 3 && unsaid === '') throw new Error('第三层（说不出口的部分）不能空');
-        if (depth >= 3 && identity === '') throw new Error('第三层（我是谁）不能空：我的身份，在可查记忆和上下文中我是什么样的人');
-        if (depth >= 3 && bond === '') throw new Error('第三层（我们是什么关系）不能空：我和现在对话这个人的关系，我是他的什么人，他是我的什么人');
+        const layers = readPassLayers(args, depth);
+        for (const layer of layers) checkPassLayer(layer.name, layer.text);
+        const feeling = layers.find((layer) => layer.name === 'feeling')?.text ?? '';
 
         state.passed = true;
         if (fresh.log) {
@@ -871,7 +950,7 @@ export async function apply(ctx, config = {}) {
             hits: [],
             depth,
             source: 'tool',
-            text: [feeling, need, unsaid, identity, bond].filter((part) => part !== '').join(' | ').slice(0, 400),
+            text: layers.map((layer) => layer.name + '=' + layer.text).join(' | ').slice(0, 400),
           });
         }
         return { ok: true, depth, note: `已记录（${depth} 层）。` };
